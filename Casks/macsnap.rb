@@ -1,6 +1,6 @@
 cask "macsnap" do
-  version "1.3.3"
-  sha256 "03b24565948d28948162f5a6f8082a850890c7b2a27bdb4e52f62ff7e147b056"
+  version "1.4.0"
+  sha256 "40e6d9d16b8f1b05e4040ede9d54e8cb909d71b73457d0d37a26cd9a017e3289"
 
   url "https://github.com/1fc0nfig/macsnap/releases/download/v#{version}/MacSnap-#{version}.dmg"
   name "MacSnap"
