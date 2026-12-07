@@ -67,7 +67,9 @@ cat > "${APP_DIR}/Contents/Info.plist" << EOF
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>MacSnap needs screen recording permission to capture screenshots.</string>
+    <string>MacSnap needs screen recording permission to capture screenshots and record your screen.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>MacSnap needs microphone access to record audio with screen recordings.</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>MacSnap needs accessibility permission to register global hotkeys.</string>
 </dict>
@@ -86,9 +88,13 @@ fi
 # Copy entitlements file for code signing
 cp "Resources/macsnap.entitlements" "dist/MacSnap.entitlements"
 
-# Always use ad-hoc signing (works without Apple Developer account)
-# This avoids certificate chain issues with Apple Development certificates
-SIGN_IDENTITY="-"
+# Ad-hoc signing by default (works without an Apple Developer account).
+# Set MACSNAP_SIGN_IDENTITY to a real identity (e.g. Developer ID) for local installs:
+# a stable signature keeps the Accessibility grant across rebuilds, so hotkeys keep working.
+if [ -z "$SIGN_IDENTITY" ]; then
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')"
+fi
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 echo "  Using signing identity: ${SIGN_IDENTITY}"
 
 # Code sign the app with hardened runtime

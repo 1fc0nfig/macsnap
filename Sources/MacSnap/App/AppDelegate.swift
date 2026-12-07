@@ -16,6 +16,12 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingScreenCaptureRequest = false
     private var didRequestScreenCapturePermissionThisLaunch = false
 
+    // Recording state
+    private var recordingOverlay: RecordingOverlay?
+    private var recordingToolbar: RecordingToolbar?
+    private var recordingAreaSelector: AreaSelectorWindow?
+    private var isRecordingInProgress = false
+
     // Permission monitoring
     private var permissionCheckTimer: Timer?
     private var accessibilityPermissionGranted = false
@@ -62,8 +68,8 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil
         )
 
-        // Sync login item state with system (handles manual changes in System Settings)
-        LoginItemManager.shared.refreshState()
+        // Restore the login item if the user wants it but macOS lost it
+        LoginItemManager.shared.reconcile()
 
         Logger.info("Application ready")
     }
@@ -164,6 +170,10 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             self?.performCapture(mode: .custom)
         }
 
+        manager.setRecordingHandler { [weak self] in
+            self?.toggleRecording()
+        }
+
         manager.registerHotkeys()
         Logger.debug("Hotkeys registered")
     }
@@ -175,6 +185,12 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Capture Actions
 
     public func performCapture(mode: CaptureMode) {
+        // Don't allow screenshot captures while recording
+        if isRecordingInProgress {
+            Logger.debug("Ignoring capture request - recording in progress")
+            return
+        }
+
         // If a capture is already in progress, cancel it first so the user can switch modes
         if isCaptureInProgress {
             cancelActiveCapture()
@@ -345,6 +361,268 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
             self?.captureCompleted()
         }
         timedCaptureOverlay?.startCountdown()
+    }
+
+    // MARK: - Recording Actions
+
+    public func toggleRecording() {
+        if RecordingEngine.shared.isRecording {
+            stopRecording()
+        } else if recordingToolbar != nil {
+            dismissRecordingToolbar()
+        } else {
+            showRecordingToolbar()
+        }
+    }
+
+    public func showRecordingToolbar() {
+        guard !isRecordingInProgress else { return }
+        if isCaptureInProgress { cancelActiveCapture() }
+        recordingToolbar?.dismiss()
+
+        let toolbar = RecordingToolbar()
+        toolbar.onRecord = { [weak self] mode in
+            self?.recordingToolbar = nil
+            if mode == .area, self?.recordingAreaSelector?.confirmSelection() == true {
+                return
+            }
+            self?.dismissRecordingArea()
+            self?.startRecording(mode: mode)
+        }
+        toolbar.onCancel = { [weak self] in
+            self?.recordingToolbar = nil
+            self?.dismissRecordingArea()
+        }
+        toolbar.onModeChange = { [weak self] mode in
+            self?.updateRecordingArea(for: mode)
+        }
+        recordingToolbar = toolbar
+        toolbar.show()
+        updateRecordingArea(for: toolbar.mode)
+    }
+
+    private func dismissRecordingToolbar() {
+        recordingToolbar?.dismiss()
+        recordingToolbar = nil
+        dismissRecordingArea()
+    }
+
+    private func updateRecordingArea(for mode: RecordingMode) {
+        if mode == .area {
+            showRecordingArea()
+        } else {
+            dismissRecordingArea()
+        }
+    }
+
+    private func showRecordingArea() {
+        guard recordingAreaSelector == nil else { return }
+        let selector = AreaSelectorWindow()
+        selector.presetRegion = savedRecordingArea() ?? defaultRecordingArea()
+        selector.usesFrozenBackground = false
+        selector.keepsSelectionOnClick = true
+        selector.onSelection = { [weak self] rect in
+            guard let self else { return }
+            self.recordingAreaSelector = nil
+            self.saveRecordingArea(rect)
+            self.recordingToolbar?.dismiss()
+            self.recordingToolbar = nil
+            guard !self.isRecordingInProgress else { return }
+            self.isRecordingInProgress = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                self.beginRecording(mode: .area, rect: rect)
+            }
+        }
+        selector.onCancel = { [weak self, weak selector] in
+            if let rect = selector?.currentSelection {
+                self?.saveRecordingArea(rect)
+            }
+            self?.recordingAreaSelector = nil
+            self?.dismissRecordingToolbar()
+        }
+        recordingAreaSelector = selector
+        selector.startSelection()
+        recordingToolbar?.focus()
+    }
+
+    private func dismissRecordingArea() {
+        guard let selector = recordingAreaSelector else { return }
+        recordingAreaSelector = nil
+        if let rect = selector.currentSelection {
+            saveRecordingArea(rect)
+        }
+        selector.dismiss()
+    }
+
+    private func savedRecordingArea() -> CGRect? {
+        let area = ConfigManager.shared.config.recording.area
+        guard area.isSet, area.width > 5, area.height > 5 else { return nil }
+        let rect = area.rect
+        let onScreen = NSScreen.screens.contains { screen in
+            let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0
+            return CGDisplayBounds(displayID).intersects(rect)
+        }
+        return onScreen ? rect : nil
+    }
+
+    private func defaultRecordingArea() -> CGRect {
+        let location = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(location) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let frame = screen.frame
+        let width = (min(1280, frame.width * 0.6)).rounded()
+        let height = (min(720, frame.height * 0.6)).rounded()
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? frame.height
+        return CGRect(
+            x: (frame.midX - width / 2).rounded(),
+            y: (primaryHeight - frame.midY - height / 2).rounded(),
+            width: width,
+            height: height
+        )
+    }
+
+    private func saveRecordingArea(_ rect: CGRect) {
+        var area = AreaRegionConfig()
+        area.setFromRect(rect)
+        ConfigManager.shared.update(\.recording.area, to: area)
+    }
+
+    public func startRecording(mode: RecordingMode) {
+        if isCaptureInProgress { cancelActiveCapture() }
+        guard !isRecordingInProgress else { return }
+        dismissRecordingToolbar()
+        isRecordingInProgress = true
+
+        switch mode {
+        case .fullScreen:
+            beginRecording(mode: .fullScreen)
+        case .area:
+            startAreaRecordingSelection()
+        case .window:
+            startWindowRecordingSelection()
+        }
+    }
+
+    public func stopRecording() {
+        RecordingEngine.shared.stopRecording()
+    }
+
+    private func startAreaRecordingSelection() {
+        areaSelectorWindow = AreaSelectorWindow()
+        areaSelectorWindow?.captureImmediately = true
+
+        areaSelectorWindow?.onSelection = { [weak self] rect in
+            self?.areaSelectorWindow = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                self?.beginRecording(mode: .area, rect: rect)
+            }
+        }
+        areaSelectorWindow?.onCancel = { [weak self] in
+            self?.areaSelectorWindow = nil
+            self?.isRecordingInProgress = false
+        }
+        areaSelectorWindow?.startSelection()
+    }
+
+    private func startWindowRecordingSelection() {
+        windowPicker = WindowPickerController()
+        windowPicker?.onWindowSelected = { [weak self] windowInfo in
+            self?.windowPicker = nil
+            self?.beginRecording(
+                mode: .window,
+                windowID: windowInfo.windowID
+            )
+        }
+        windowPicker?.onCancel = { [weak self] in
+            self?.windowPicker = nil
+            self?.isRecordingInProgress = false
+        }
+        windowPicker?.startPicking()
+    }
+
+    private func beginRecording(
+        mode: RecordingMode,
+        rect: CGRect? = nil,
+        windowID: CGWindowID? = nil
+    ) {
+        RecordingEngine.shared.delegate = self
+
+        Task {
+            do {
+                try await RecordingEngine.shared.startRecording(
+                    mode: mode,
+                    rect: rect,
+                    windowID: windowID
+                )
+            } catch {
+                await MainActor.run {
+                    handleRecordingError(error)
+                }
+            }
+        }
+    }
+
+    private func handleRecordingError(_ error: Error) {
+        Logger.error("Recording error: \(error.localizedDescription)")
+        recordingOverlay?.dismiss()
+        recordingOverlay = nil
+        isRecordingInProgress = false
+        menuBarController.setRecordingState(false)
+
+        switch error as? RecordingError {
+        case .permissionDenied:
+            showPermissionAlert()
+        case .microphonePermissionDenied:
+            showRecordingAlert(
+                message: "MacSnap can't use the microphone",
+                info: "Allow MacSnap in System Settings > Privacy & Security > Microphone, or pick None under Options.",
+                settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            )
+        default:
+            showRecordingAlert(message: "Recording failed", info: error.localizedDescription, settingsURL: nil)
+        }
+    }
+
+    private func showRecordingAlert(message: String, info: String, settingsURL: String?) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = info
+        alert.alertStyle = .warning
+        if settingsURL != nil {
+            alert.addButton(withTitle: "Open Settings")
+            alert.addButton(withTitle: "Cancel")
+        } else {
+            alert.addButton(withTitle: "OK")
+        }
+        if alert.runModal() == .alertFirstButtonReturn,
+           let settingsURL, let url = URL(string: settingsURL) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func handleRecordingComplete(fileURL: URL) {
+        menuBarController.addRecentCapture(fileURL)
+
+        if ConfigManager.shared.config.capture.showNotification {
+            showRecordingNotification(for: fileURL)
+        }
+    }
+
+    private func showRecordingNotification(for url: URL) {
+        guard isRunningInBundle else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = "Recording Saved"
+        content.body = url.lastPathComponent
+        content.categoryIdentifier = "recording"
+
+        let request = UNNotificationRequest(
+            identifier: UUID().uuidString,
+            content: content,
+            trigger: nil
+        )
+
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
     // MARK: - Capture Result Handling
@@ -686,7 +964,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         if preferencesWindow == nil {
             let preferencesView = PreferencesView()
             let hostingView = NSHostingView(rootView: preferencesView)
-            hostingView.frame = NSRect(x: 0, y: 0, width: 520, height: 540)
+            hostingView.frame = NSRect(x: 0, y: 0, width: 560, height: 580)
 
             preferencesWindow = PreferencesWindow(
                 contentRect: hostingView.frame,
@@ -702,6 +980,43 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
 
         preferencesWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+// MARK: - RecordingEngineDelegate
+
+extension AppDelegate: RecordingEngineDelegate {
+    public func recordingDidStart() {
+        Logger.info("Recording started")
+        let overlay = RecordingOverlay()
+        overlay.onStop = { [weak self] in
+            self?.stopRecording()
+        }
+        overlay.orderFrontRegardless()
+        recordingOverlay = overlay
+        menuBarController.setRecordingState(true)
+    }
+
+    public func recordingDidStop(fileURL: URL) {
+        DispatchQueue.main.async { [weak self] in
+            self?.recordingOverlay?.dismiss()
+            self?.recordingOverlay = nil
+            self?.isRecordingInProgress = false
+            self?.menuBarController.setRecordingState(false)
+            self?.handleRecordingComplete(fileURL: fileURL)
+        }
+    }
+
+    public func recordingDidFail(error: Error) {
+        DispatchQueue.main.async { [weak self] in
+            self?.handleRecordingError(error)
+        }
+    }
+
+    public func recordingDurationUpdated(_ seconds: TimeInterval) {
+        DispatchQueue.main.async { [weak self] in
+            self?.recordingOverlay?.updateDuration(seconds)
+        }
     }
 }
 

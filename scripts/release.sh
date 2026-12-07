@@ -2,16 +2,18 @@
 set -euo pipefail
 
 # MacSnap Release Script
-# Usage: ./scripts/release.sh <version>
-# Example: ./scripts/release.sh 1.3.2
+# Usage: ./scripts/release.sh <version> <release-notes.md>
+# Example: ./scripts/release.sh 1.4.0 /tmp/notes.md
+# Set MACSNAP_NOTARY_PROFILE to a notarytool keychain profile to notarize the DMG.
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 VERSION="${1:-}"
-if [ -z "$VERSION" ]; then
-    echo "Usage: $0 <version>"
-    echo "Example: $0 1.3.2"
+NOTES_FILE="${2:-}"
+if [ -z "$VERSION" ] || [ ! -f "$NOTES_FILE" ]; then
+    echo "Usage: $0 <version> <release-notes.md>"
+    echo "Example: $0 1.4.0 /tmp/notes.md"
     exit 1
 fi
 
@@ -73,30 +75,11 @@ git push origin main
 # 7. Create GitHub release
 echo ""
 echo "7. Creating GitHub release..."
-NOTES_FILE="$(mktemp -t macsnap-release-notes.XXXXXX)"
-cat > "${NOTES_FILE}" << EOF
-## MacSnap v${VERSION}
-
-### Fixes
-- Fix launch-at-login toggle not working (#2) — resolved recursive onChange loop and strict status check that caused the login item to silently unregister itself
-- Sync login item state with macOS on startup to correct stale config
-- Fix event monitor leaks in area selector and timed capture overlay
-
-### Install
-\`\`\`bash
-brew tap 1fc0nfig/macsnap
-brew install --cask macsnap
-# optional CLI
-brew install macsnap-cli
-\`\`\`
-EOF
-
 gh release create "v${VERSION}" \
     "dist/MacSnap-${VERSION}.dmg" \
     "dist/macsnap-cli-v${VERSION}.zip" \
     --title "MacSnap v${VERSION}" \
     --notes-file "${NOTES_FILE}"
-rm -f "${NOTES_FILE}"
 
 echo "   Release created: https://github.com/1fc0nfig/macsnap/releases/tag/v${VERSION}"
 

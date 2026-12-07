@@ -91,6 +91,23 @@ if [ ! -f "${DMG_FILE}" ]; then
     rm -rf "${DMG_STAGING}"
 fi
 
+SIGN_IDENTITY="${MACSNAP_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')}"
+if [ -n "${SIGN_IDENTITY}" ]; then
+    echo "Signing DMG with ${SIGN_IDENTITY}..."
+    codesign --force --sign "${SIGN_IDENTITY}" --timestamp "${DMG_FILE}"
+    codesign --verify --verbose=1 "${DMG_FILE}"
+else
+    echo "Warning: no Developer ID identity found. The DMG is not signed."
+fi
+
+if [ -n "${MACSNAP_NOTARY_PROFILE:-}" ]; then
+    echo "Notarizing DMG with keychain profile ${MACSNAP_NOTARY_PROFILE}..."
+    xcrun notarytool submit "${DMG_FILE}" --keychain-profile "${MACSNAP_NOTARY_PROFILE}" --wait
+    xcrun stapler staple "${DMG_FILE}"
+else
+    echo "Note: MACSNAP_NOTARY_PROFILE is not set. The DMG is not notarized."
+fi
+
 echo ""
 echo "DMG created: ${DMG_FILE}"
 echo "File size: $(du -h "${DMG_FILE}" | cut -f1)"

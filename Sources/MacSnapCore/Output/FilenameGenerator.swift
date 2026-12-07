@@ -20,12 +20,41 @@ public final class FilenameGenerator {
         )
     }
 
+    /// Generates a filename for a recording result
+    public func generateForRecording(_ result: RecordingResult) -> String {
+        let config = ConfigManager.shared.config
+        return generate(
+            template: config.recording.filenameTemplate,
+            modeString: result.mode.rawValue,
+            sourceApp: result.sourceApp,
+            timestamp: result.timestamp,
+            duration: result.duration
+        )
+    }
+
     /// Generates a filename from a template
     public func generate(
         template: String,
         mode: CaptureMode,
         sourceApp: String?,
         timestamp: Date = Date()
+    ) -> String {
+        return generate(
+            template: template,
+            modeString: mode.rawValue,
+            sourceApp: sourceApp,
+            timestamp: timestamp,
+            duration: nil
+        )
+    }
+
+    /// Core template generation with optional duration
+    public func generate(
+        template: String,
+        modeString: String,
+        sourceApp: String?,
+        timestamp: Date = Date(),
+        duration: TimeInterval? = nil
     ) -> String {
         var result = template
 
@@ -50,7 +79,7 @@ public final class FilenameGenerator {
         result = result.replacingOccurrences(of: "{timestamp}", with: String(unixTimestamp))
 
         // {mode} - Capture mode: area, full, window
-        result = result.replacingOccurrences(of: "{mode}", with: mode.rawValue)
+        result = result.replacingOccurrences(of: "{mode}", with: modeString)
 
         // {app} - Source application name
         let appName = sourceApp ?? "Unknown"
@@ -60,6 +89,15 @@ public final class FilenameGenerator {
         // {counter} - Daily counter: 001, 002, etc.
         let counter = getNextCounter(for: dateString)
         result = result.replacingOccurrences(of: "{counter}", with: String(format: "%03d", counter))
+
+        // {duration} - Recording duration: 01-30
+        if let duration = duration {
+            let minutes = Int(duration) / 60
+            let seconds = Int(duration) % 60
+            result = result.replacingOccurrences(of: "{duration}", with: String(format: "%02d-%02d", minutes, seconds))
+        } else {
+            result = result.replacingOccurrences(of: "{duration}", with: "")
+        }
 
         // Ensure filename is valid
         return sanitizeForFilename(result)
@@ -122,7 +160,8 @@ public final class FilenameGenerator {
             ("{timestamp}", "Unix timestamp", "1706280652"),
             ("{mode}", "Capture mode", "area, full, window"),
             ("{app}", "Source application", "Safari, Finder"),
-            ("{counter}", "Daily counter", "001, 002")
+            ("{counter}", "Daily counter", "001, 002"),
+            ("{duration}", "Recording duration", "01-30")
         ]
     }
 }

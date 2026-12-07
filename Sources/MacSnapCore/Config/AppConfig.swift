@@ -9,6 +9,7 @@ public struct AppConfig: Codable, Equatable {
     public var advanced: AdvancedConfig
     public var customRegion: CustomRegionConfig
     public var areaRegion: AreaRegionConfig
+    public var recording: RecordingConfig
 
     public init(
         version: String = AppVersion.current,
@@ -17,7 +18,8 @@ public struct AppConfig: Codable, Equatable {
         shortcuts: ShortcutsConfig = ShortcutsConfig(),
         advanced: AdvancedConfig = AdvancedConfig(),
         customRegion: CustomRegionConfig = CustomRegionConfig(),
-        areaRegion: AreaRegionConfig = AreaRegionConfig()
+        areaRegion: AreaRegionConfig = AreaRegionConfig(),
+        recording: RecordingConfig = RecordingConfig()
     ) {
         self.version = version
         self.output = output
@@ -26,6 +28,23 @@ public struct AppConfig: Codable, Equatable {
         self.advanced = advanced
         self.customRegion = customRegion
         self.areaRegion = areaRegion
+        self.recording = recording
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(String.self, forKey: .version) ?? AppVersion.current
+        output = try container.decodeIfPresent(OutputConfig.self, forKey: .output) ?? OutputConfig()
+        capture = try container.decodeIfPresent(CaptureConfig.self, forKey: .capture) ?? CaptureConfig()
+        shortcuts = try container.decodeIfPresent(ShortcutsConfig.self, forKey: .shortcuts) ?? ShortcutsConfig()
+        advanced = try container.decodeIfPresent(AdvancedConfig.self, forKey: .advanced) ?? AdvancedConfig()
+        customRegion = try container.decodeIfPresent(CustomRegionConfig.self, forKey: .customRegion) ?? CustomRegionConfig()
+        areaRegion = try container.decodeIfPresent(AreaRegionConfig.self, forKey: .areaRegion) ?? AreaRegionConfig()
+        recording = try container.decodeIfPresent(RecordingConfig.self, forKey: .recording) ?? RecordingConfig()
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, output, capture, shortcuts, advanced, customRegion, areaRegion, recording
     }
 }
 
@@ -167,6 +186,7 @@ public struct ShortcutsConfig: Codable, Equatable {
     public var areaSelect: String
     public var windowCapture: String
     public var customRegion: String
+    public var recording: String
     public var enabled: Bool
 
     public init(
@@ -174,13 +194,29 @@ public struct ShortcutsConfig: Codable, Equatable {
         areaSelect: String = "cmd+shift+2",
         windowCapture: String = "cmd+shift+3",
         customRegion: String = "cmd+shift+4",
+        recording: String = "cmd+shift+5",
         enabled: Bool = true
     ) {
         self.fullScreen = fullScreen
         self.areaSelect = areaSelect
         self.windowCapture = windowCapture
         self.customRegion = customRegion
+        self.recording = recording
         self.enabled = enabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        fullScreen = try container.decodeIfPresent(String.self, forKey: .fullScreen) ?? "cmd+shift+1"
+        areaSelect = try container.decodeIfPresent(String.self, forKey: .areaSelect) ?? "cmd+shift+2"
+        windowCapture = try container.decodeIfPresent(String.self, forKey: .windowCapture) ?? "cmd+shift+3"
+        customRegion = try container.decodeIfPresent(String.self, forKey: .customRegion) ?? "cmd+shift+4"
+        recording = try container.decodeIfPresent(String.self, forKey: .recording) ?? "cmd+shift+5"
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fullScreen, areaSelect, windowCapture, customRegion, recording, enabled
     }
 }
 
@@ -249,6 +285,123 @@ public struct AdvancedConfig: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case launchAtLogin, showInDock, showInMenuBar, disableNativeShortcuts
+    }
+}
+
+/// Recording format options
+public enum RecordingFormat: String, Codable, CaseIterable {
+    case mp4
+    case mov
+
+    public var fileExtension: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .mp4: return "MP4 (H.264)"
+        case .mov: return "MOV (HEVC)"
+        }
+    }
+}
+
+/// Recording quality preset
+public enum RecordingQuality: String, Codable, CaseIterable {
+    case low
+    case medium
+    case high
+
+    public var displayName: String {
+        switch self {
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        }
+    }
+}
+
+/// Recording configuration
+public struct RecordingConfig: Codable, Equatable {
+    public static let systemDefaultMicrophone = "default"
+
+    public var format: RecordingFormat
+    public var mode: RecordingMode
+    public var systemAudio: Bool
+    public var microphoneID: String?
+    public var microphoneName: String?
+    public var frameRate: Int
+    public var quality: RecordingQuality
+    public var showCursor: Bool
+    public var filenameTemplate: String
+    public var area: AreaRegionConfig
+
+    public init(
+        format: RecordingFormat = .mp4,
+        mode: RecordingMode = .fullScreen,
+        systemAudio: Bool = false,
+        microphoneID: String? = nil,
+        microphoneName: String? = nil,
+        frameRate: Int = 30,
+        quality: RecordingQuality = .high,
+        showCursor: Bool = true,
+        filenameTemplate: String = "macsnap_rec_{datetime}_{mode}",
+        area: AreaRegionConfig = AreaRegionConfig()
+    ) {
+        self.format = format
+        self.mode = mode
+        self.systemAudio = systemAudio
+        self.microphoneID = microphoneID
+        self.microphoneName = microphoneName
+        self.frameRate = frameRate
+        self.quality = quality
+        self.showCursor = showCursor
+        self.filenameTemplate = filenameTemplate
+        self.area = area
+    }
+
+    public var usesMicrophone: Bool { microphoneID != nil }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        format = try container.decodeIfPresent(RecordingFormat.self, forKey: .format) ?? .mp4
+        mode = try container.decodeIfPresent(RecordingMode.self, forKey: .mode) ?? .fullScreen
+        frameRate = try container.decodeIfPresent(Int.self, forKey: .frameRate) ?? 30
+        quality = try container.decodeIfPresent(RecordingQuality.self, forKey: .quality) ?? .high
+        showCursor = try container.decodeIfPresent(Bool.self, forKey: .showCursor) ?? true
+        filenameTemplate = try container.decodeIfPresent(String.self, forKey: .filenameTemplate) ?? "macsnap_rec_{datetime}_{mode}"
+        microphoneName = try container.decodeIfPresent(String.self, forKey: .microphoneName)
+        area = try container.decodeIfPresent(AreaRegionConfig.self, forKey: .area) ?? AreaRegionConfig()
+
+        let legacySource = try container.decodeIfPresent(String.self, forKey: .audioSource)
+        if container.contains(.systemAudio) {
+            systemAudio = try container.decode(Bool.self, forKey: .systemAudio)
+        } else {
+            systemAudio = legacySource == "system" || legacySource == "both"
+        }
+        if container.contains(.microphoneID) {
+            microphoneID = try container.decodeIfPresent(String.self, forKey: .microphoneID)
+        } else if legacySource == "microphone" || legacySource == "both" {
+            microphoneID = RecordingConfig.systemDefaultMicrophone
+        } else {
+            microphoneID = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(format, forKey: .format)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(systemAudio, forKey: .systemAudio)
+        try container.encode(microphoneID, forKey: .microphoneID)
+        try container.encode(microphoneName, forKey: .microphoneName)
+        try container.encode(frameRate, forKey: .frameRate)
+        try container.encode(quality, forKey: .quality)
+        try container.encode(showCursor, forKey: .showCursor)
+        try container.encode(filenameTemplate, forKey: .filenameTemplate)
+        try container.encode(area, forKey: .area)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case format, mode, systemAudio, microphoneID, microphoneName, frameRate, quality, showCursor, filenameTemplate, area
+        case audioSource
     }
 }
 

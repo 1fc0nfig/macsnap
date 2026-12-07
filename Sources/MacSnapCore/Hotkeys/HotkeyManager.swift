@@ -8,12 +8,18 @@ public final class HotkeyManager {
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    private var isTapSuspended = false
+    private var tapWatchdog: Timer?
     private var registeredHotkeys: [HotkeyBinding] = []
 
     /// Callback type for hotkey triggers
     public typealias HotkeyHandler = () -> Void
 
     private var handlers: [CaptureMode: HotkeyHandler] = [:]
+
+    // Recording hotkey (separate from capture bindings)
+    private var recordingBinding: RecordingHotkeyBinding?
+    private var recordingHandler: HotkeyHandler?
 
     /// Set to true when area selection is active to handle CMD+SHIFT+2 specially
     public var isAreaSelectionActive = false
@@ -41,9 +47,15 @@ public final class HotkeyManager {
             parseHotkey(config.shortcuts.customRegion, mode: .custom)
         ].compactMap { $0 }
 
+        // Parse recording hotkey separately
+        recordingBinding = parseRecordingHotkey(config.shortcuts.recording)
+
         Logger.debug("Registered \(registeredHotkeys.count) hotkeys")
         for binding in registeredHotkeys {
             Logger.debug("  - \(binding.mode.rawValue): keyCode=\(binding.keyCode), modifiers=\(binding.modifiers)")
+        }
+        if recordingBinding != nil {
+            Logger.debug("  - recording: registered")
         }
 
         setupEventTap()
@@ -54,11 +66,34 @@ public final class HotkeyManager {
         handlers[mode] = handler
     }
 
+    /// Sets handler for the recording toggle hotkey
+    public func setRecordingHandler(_ handler: @escaping HotkeyHandler) {
+        recordingHandler = handler
+    }
+
+    /// Temporarily disables the event tap (e.g. during shortcut recording in preferences)
+    public func suspendEventTap() {
+        isTapSuspended = true
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+        }
+    }
+
+    /// Re-enables the event tap after recording
+    public func resumeEventTap() {
+        isTapSuspended = false
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
+    }
+
     /// Removes all hotkey registrations
     public func unregisterAll() {
         removeEventTap()
         registeredHotkeys.removeAll()
         handlers.removeAll()
+        recordingBinding = nil
+        recordingHandler = nil
     }
 
     /// Checks if accessibility permission is granted
@@ -120,6 +155,16 @@ public final class HotkeyManager {
         let eventMask = (1 << CGEventType.keyDown.rawValue)
 
         let callback: CGEventTapCallBack = { proxy, type, event, refcon -> Unmanaged<CGEvent>? in
+            // macOS disables the tap when a callback is slow (timeout) or on secure input.
+            // Without this the hotkeys die silently until the app restarts.
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let refcon = refcon {
+                    let manager = Unmanaged<HotkeyManager>.fromOpaque(refcon).takeUnretainedValue()
+                    manager.reenableTapIfNeeded(reason: type == .tapDisabledByTimeout ? "timeout" : "user input")
+                }
+                return Unmanaged.passUnretained(event)
+            }
+
             guard type == .keyDown else {
                 return Unmanaged.passUnretained(event)
             }
@@ -151,10 +196,30 @@ public final class HotkeyManager {
         runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        startTapWatchdog()
         Logger.debug("Event tap created and enabled successfully")
     }
 
+    /// Re-enables the tap after macOS disabled it (unless a shortcut recorder suspended it on purpose)
+    fileprivate func reenableTapIfNeeded(reason: String) {
+        guard let tap = eventTap, !isTapSuspended else { return }
+        if !CGEvent.tapIsEnabled(tap: tap) {
+            Logger.info("Event tap was disabled (\(reason)) - re-enabling")
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
+    }
+
+    /// Safety net: the disable notification is not always delivered (sleep/wake, secure input)
+    private func startTapWatchdog() {
+        tapWatchdog?.invalidate()
+        tapWatchdog = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            self?.reenableTapIfNeeded(reason: "watchdog")
+        }
+    }
+
     private func removeEventTap() {
+        tapWatchdog?.invalidate()
+        tapWatchdog = nil
         if let source = runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
             runLoopSource = nil
@@ -173,7 +238,16 @@ public final class HotkeyManager {
         // Extract modifier flags
         let modifiers = extractModifiers(from: flags)
 
-        // Check against registered hotkeys
+        // Check recording hotkey FIRST (no pre-capture needed for recording)
+        if let binding = recordingBinding,
+           binding.keyCode == Int(keyCode) && binding.modifiers == modifiers {
+            DispatchQueue.main.async { [weak self] in
+                self?.recordingHandler?()
+            }
+            return true
+        }
+
+        // Check against registered capture hotkeys
         for binding in registeredHotkeys {
             if binding.keyCode == Int(keyCode) && binding.modifiers == modifiers {
                 // Special handling: if area selection is active and this is the area hotkey,
@@ -242,6 +316,27 @@ public final class HotkeyManager {
 
     // MARK: - Hotkey Parsing
 
+    private func parseRecordingHotkey(_ shortcut: String) -> RecordingHotkeyBinding? {
+        let components = shortcut.lowercased().split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces) }
+        guard !components.isEmpty else { return nil }
+
+        var modifiers: Set<Modifier> = []
+        var keyCode: Int?
+
+        for component in components {
+            switch component {
+            case "cmd", "command", "⌘": modifiers.insert(.command)
+            case "shift", "⇧": modifiers.insert(.shift)
+            case "alt", "option", "opt", "⌥": modifiers.insert(.option)
+            case "ctrl", "control", "⌃": modifiers.insert(.control)
+            default: keyCode = keyCodeForCharacter(component)
+            }
+        }
+
+        guard let code = keyCode else { return nil }
+        return RecordingHotkeyBinding(keyCode: code, modifiers: modifiers)
+    }
+
     private func parseHotkey(_ shortcut: String, mode: CaptureMode) -> HotkeyBinding? {
         let components = shortcut.lowercased().split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces) }
 
@@ -301,7 +396,9 @@ public final class HotkeyManager {
             "n": 45, "m": 46, ".": 47, "`": 50, "space": 49, "return": 36,
             "tab": 48, "delete": 51, "escape": 53, "esc": 53,
             "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
-            "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111
+            "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+            "left": 123, "right": 124, "down": 125, "up": 126,
+            "home": 115, "end": 119, "pageup": 116, "pagedown": 121
         ]
 
         return keyCodeMap[char.lowercased()]
@@ -313,6 +410,12 @@ struct HotkeyBinding {
     let keyCode: Int
     let modifiers: Set<Modifier>
     let mode: CaptureMode
+}
+
+/// Represents the recording toggle hotkey binding
+struct RecordingHotkeyBinding {
+    let keyCode: Int
+    let modifiers: Set<Modifier>
 }
 
 /// Modifier key flags
@@ -341,6 +444,15 @@ extension HotkeyManager {
                 result += "⌥"
             case "ctrl", "control":
                 result += "⌃"
+            case "left": result += "\u{2190}"
+            case "right": result += "\u{2192}"
+            case "up": result += "\u{2191}"
+            case "down": result += "\u{2193}"
+            case "return": result += "\u{21A9}"
+            case "tab": result += "\u{21E5}"
+            case "space": result += "\u{2423}"
+            case "delete": result += "\u{232B}"
+            case "escape", "esc": result += "\u{238B}"
             default:
                 result += component.uppercased()
             }

@@ -19,6 +19,10 @@ public class AreaSelectorWindow: NSObject {
     /// When true, show dimension input fields in overlay
     public var showDimensionInput: Bool = false
 
+    public var usesFrozenBackground: Bool = true
+
+    public var keepsSelectionOnClick: Bool = false
+
     public override init() {
         super.init()
     }
@@ -51,20 +55,31 @@ public class AreaSelectorWindow: NSObject {
         controlPanelWindow?.updatePosition()
     }
 
+    public var currentSelection: CGRect? {
+        guard let rect = selectionState.selectionRectInScreenCoords, rect.width > 5 && rect.height > 5,
+              let primaryScreen = NSScreen.screens.first else { return nil }
+        return CGRect(
+            x: rect.origin.x,
+            y: primaryScreen.frame.height - rect.origin.y - rect.height,
+            width: rect.width,
+            height: rect.height
+        )
+    }
+
     private func captureCurrentSelection() {
-        if let rect = selectionState.selectionRectInScreenCoords, rect.width > 5 && rect.height > 5 {
-            // Convert to CG coordinates
-            guard let primaryScreen = NSScreen.screens.first else { return }
-            let primaryHeight = primaryScreen.frame.height
-            let cgRect = CGRect(
-                x: rect.origin.x,
-                y: primaryHeight - rect.origin.y - rect.height,
-                width: rect.width,
-                height: rect.height
-            )
-            cleanup()
-            onSelection?(cgRect)
-        }
+        _ = confirmSelection()
+    }
+
+    @discardableResult
+    public func confirmSelection() -> Bool {
+        guard let cgRect = currentSelection else { return false }
+        cleanup()
+        onSelection?(cgRect)
+        return true
+    }
+
+    public func dismiss() {
+        cleanup()
     }
 
     private func updateSelectionSize(width: Double, height: Double) {
@@ -121,6 +136,7 @@ public class AreaSelectorWindow: NSObject {
 
         selectionState.captureImmediately = captureImmediately
         selectionState.showDimensionInput = showDimensionInput
+        selectionState.keepsSelectionOnClick = keepsSelectionOnClick
 
         // Register with HotkeyManager so CMD+SHIFT+2 can trigger capture
         HotkeyManager.shared.isAreaSelectionActive = true
@@ -130,7 +146,7 @@ public class AreaSelectorWindow: NSObject {
 
         // Get pre-captured images
         var preCapturedImages: [CGDirectDisplayID: CGImage] = [:]
-        if config.capture.preserveHoverStates {
+        if usesFrozenBackground && config.capture.preserveHoverStates {
             for (displayID, image) in HotkeyManager.shared.pendingCapturedImages {
                 let displayBounds = CGDisplayBounds(displayID)
                 if image.width > 0 && image.height > 0 &&
@@ -208,6 +224,7 @@ public class AreaSelectorWindow: NSObject {
     }
 
     private func cleanup() {
+        guard !overlayWindows.isEmpty || controlPanelWindow != nil else { return }
         // Unregister from HotkeyManager
         HotkeyManager.shared.isAreaSelectionActive = false
         HotkeyManager.shared.areaSelectionCaptureHandler = nil
@@ -387,6 +404,9 @@ class SelectionState {
     var hasPresetRegion = false
     var captureImmediately = false
     var showDimensionInput = false
+    var keepsSelectionOnClick = false
+    var previousStart: NSPoint?
+    var previousEnd: NSPoint?
 
     // Corner dragging
     var isDraggingCorner = false
@@ -569,6 +589,8 @@ class ScreenOverlayView: NSView {
             }
 
             // Clicking outside - start new selection
+            selectionState.previousStart = selectionState.startScreenPoint
+            selectionState.previousEnd = selectionState.currentScreenPoint
             selectionState.hasPresetRegion = false
             controller?.hideControlPanel()
         }
@@ -662,6 +684,10 @@ class ScreenOverlayView: NSView {
         selectionState.startScreenPoint = newStart
         selectionState.currentScreenPoint = newEnd
 
+        if let rect = selectionState.selectionRectInScreenCoords {
+            dimensionLabel?.isHidden = false
+            updateDimensionLabel(width: Int(rect.width), height: Int(rect.height), screenPoint: clampedPoint)
+        }
         controller?.updateControlPanelPosition()
         notifyAllOverlays()
     }
@@ -689,6 +715,7 @@ class ScreenOverlayView: NSView {
         if selectionState.isDraggingCorner {
             selectionState.isDraggingCorner = false
             selectionState.activeCorner = nil
+            dimensionLabel?.isHidden = true
             return
         }
 
@@ -704,6 +731,14 @@ class ScreenOverlayView: NSView {
 
         guard let screenRect = selectionState.selectionRectInScreenCoords,
               screenRect.width > 5 && screenRect.height > 5 else {
+            if selectionState.keepsSelectionOnClick, let start = selectionState.previousStart,
+               let end = selectionState.previousEnd {
+                selectionState.startScreenPoint = start
+                selectionState.currentScreenPoint = end
+                selectionState.hasPresetRegion = true
+                notifyAllOverlays()
+                return
+            }
             onCancel?()
             return
         }
@@ -754,6 +789,19 @@ class ScreenOverlayView: NSView {
                     completeSelection(with: rect)
                 }
             }
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard selectionState.hasPresetRegion, let window else { return }
+        let viewPoint = convert(event.locationInWindow, from: nil)
+        let screenPoint = window.convertPoint(toScreen: event.locationInWindow)
+        if cornerAt(viewPoint) != nil {
+            NSCursor.crosshair.set()
+        } else if selectionState.selectionRectInScreenCoords?.contains(screenPoint) == true {
+            NSCursor.openHand.set()
+        } else {
+            NSCursor.crosshair.set()
         }
     }
 

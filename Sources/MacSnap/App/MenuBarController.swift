@@ -6,6 +6,7 @@ public class MenuBarController: NSObject {
     private var statusItem: NSStatusItem?
     private var recentCaptures: [URL] = []
     private let maxRecentCaptures = 5
+    private var isRecording = false
 
     public weak var appDelegate: AppDelegate?
 
@@ -136,6 +137,29 @@ public class MenuBarController: NSObject {
 
         menu.addItem(NSMenuItem.separator())
 
+        // Recording section
+        if isRecording {
+            let stopItem = NSMenuItem(
+                title: "Stop Recording",
+                action: #selector(stopRecording),
+                keyEquivalent: ""
+            )
+            stopItem.target = self
+            stopItem.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: nil)
+            menu.addItem(stopItem)
+        } else {
+            let recordItem = NSMenuItem(
+                title: "Record Screen...",
+                action: #selector(showRecordingToolbar),
+                keyEquivalent: ""
+            )
+            recordItem.target = self
+            recordItem.image = NSImage(systemSymbolName: "record.circle", accessibilityDescription: nil)
+            menu.addItem(recordItem)
+        }
+
+        menu.addItem(NSMenuItem.separator())
+
         // Recent captures
         if !recentCaptures.isEmpty {
             let recentItem = NSMenuItem(title: "Recent Captures", action: nil, keyEquivalent: "")
@@ -243,6 +267,14 @@ public class MenuBarController: NSObject {
         appDelegate?.performTimedCapture(delay: delay)
     }
 
+    @objc private func showRecordingToolbar() {
+        appDelegate?.showRecordingToolbar()
+    }
+
+    @objc private func stopRecording() {
+        appDelegate?.stopRecording()
+    }
+
     @objc private func openRecentCapture(_ sender: NSMenuItem) {
         let index = sender.tag
         guard index < recentCaptures.count else { return }
@@ -317,5 +349,27 @@ public class MenuBarController: NSObject {
                 }
             }
         }
+    }
+
+    /// Updates the menu bar icon and menu to reflect recording state
+    public func setRecordingState(_ recording: Bool) {
+        isRecording = recording
+
+        if let button = statusItem?.button {
+            if recording {
+                if let image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Recording") {
+                    button.image = image
+                    button.image?.isTemplate = false
+                    button.contentTintColor = .systemRed
+                }
+            } else {
+                let icon = createMenuBarIcon()
+                button.image = icon
+                button.image?.isTemplate = true
+                button.contentTintColor = nil
+            }
+        }
+
+        updateMenu()
     }
 }

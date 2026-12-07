@@ -78,6 +78,7 @@ public class WindowPickerController {
             }
         }
 
+        NSApp.activate(ignoringOtherApps: true)
         NSCursor.pointingHand.push()
         Logger.debug("Window picker started with \(overlayWindows.count) windows")
     }
@@ -274,6 +275,8 @@ class HighlightView: NSView {
         isHovered = false
         needsDisplay = true
     }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
         onClick?()

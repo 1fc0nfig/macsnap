@@ -28,7 +28,9 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright 2025. All rights reserved.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>MacSnap needs microphone access to record audio with screen recordings.</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>MacSnap needs screen recording permission to capture screenshots.</string>
+	<string>MacSnap needs screen recording permission to capture screenshots and record your screen.</string>
 </dict>
 </plist>

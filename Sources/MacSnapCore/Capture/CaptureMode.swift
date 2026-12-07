@@ -115,6 +115,8 @@ public enum CaptureError: Error, LocalizedError {
     case windowNotFound
     case invalidRect
     case cancelled
+    case recordingAlreadyInProgress
+    case recordingFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -130,6 +132,10 @@ public enum CaptureError: Error, LocalizedError {
             return "Invalid capture region"
         case .cancelled:
             return "Capture was cancelled"
+        case .recordingAlreadyInProgress:
+            return "A recording is already in progress"
+        case .recordingFailed(let message):
+            return "Recording failed: \(message)"
         }
     }
 }

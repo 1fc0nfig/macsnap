@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import MacSnapCore
 import AppKit
@@ -10,6 +11,7 @@ public struct PreferencesView: View {
         (name: "General", icon: "gearshape"),
         (name: "Shortcuts", icon: "keyboard"),
         (name: "Output", icon: "folder"),
+        (name: "Recording", icon: "record.circle"),
         (name: "Permissions", icon: "lock.shield"),
         (name: "About", icon: "info.circle")
     ]
@@ -50,14 +52,15 @@ public struct PreferencesView: View {
                 case 0: GeneralTab()
                 case 1: ShortcutsTab()
                 case 2: OutputTab()
-                case 3: PermissionsTab()
-                case 4: AboutTab()
+                case 3: RecordingTab()
+                case 4: PermissionsTab()
+                case 5: AboutTab()
                 default: GeneralTab()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 520, height: 540)
+        .frame(width: 560, height: 580)
     }
 }
 
@@ -164,6 +167,17 @@ struct GeneralTab: View {
                             set: { loginItemManager.setEnabled($0) }
                         ))
 
+                        if loginItemManager.requiresApproval {
+                            HStack(spacing: 6) {
+                                Text("Turned off in System Settings > Login Items")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Button("Open") { loginItemManager.openSystemSettings() }
+                                    .buttonStyle(.link)
+                                    .font(.caption)
+                            }
+                        }
+
                         Toggle("Show in Dock", isOn: $config.advanced.showInDock)
                             .onChange(of: config.advanced.showInDock) { newValue in
                                 // Prevent hiding from both Dock and Menu Bar
@@ -222,44 +236,18 @@ struct ShortcutsTab: View {
                         .font(.headline)
                 }
 
-                // Capture Shortcuts Section
-                GroupBox {
-                    VStack(spacing: 12) {
-                        ShortcutRow(
-                            title: "Full Screen",
-                            shortcut: $config.shortcuts.fullScreen,
-                            keyPath: \.shortcuts.fullScreen
-                        )
+                // Screenshots section
+                shortcutSection(title: "Screenshots", icon: "camera", rows: [
+                    ("Full Screen", config.shortcuts.fullScreen, \AppConfig.shortcuts.fullScreen),
+                    ("Area Select", config.shortcuts.areaSelect, \AppConfig.shortcuts.areaSelect),
+                    ("Window Capture", config.shortcuts.windowCapture, \AppConfig.shortcuts.windowCapture),
+                    ("Custom Region", config.shortcuts.customRegion, \AppConfig.shortcuts.customRegion),
+                ])
 
-                        Divider()
-
-                        ShortcutRow(
-                            title: "Area Select",
-                            shortcut: $config.shortcuts.areaSelect,
-                            keyPath: \.shortcuts.areaSelect
-                        )
-
-                        Divider()
-
-                        ShortcutRow(
-                            title: "Window Capture",
-                            shortcut: $config.shortcuts.windowCapture,
-                            keyPath: \.shortcuts.windowCapture
-                        )
-
-                        Divider()
-
-                        ShortcutRow(
-                            title: "Custom Region",
-                            shortcut: $config.shortcuts.customRegion,
-                            keyPath: \.shortcuts.customRegion
-                        )
-                    }
-                    .padding(4)
-                } label: {
-                    Label("Capture Shortcuts", systemImage: "keyboard")
-                        .font(.headline)
-                }
+                // Recording section
+                shortcutSection(title: "Recording", icon: "record.circle", rows: [
+                    ("Toggle Recording", config.shortcuts.recording, \AppConfig.shortcuts.recording),
+                ])
 
                 // Advanced Section
                 GroupBox {
@@ -284,33 +272,68 @@ struct ShortcutsTab: View {
             .padding(20)
         }
     }
-}
 
-/// Shortcut row with editable field
-struct ShortcutRow: View {
-    let title: String
-    @Binding var shortcut: String
-    let keyPath: WritableKeyPath<AppConfig, String>
+    private func shortcutSection(
+        title: String,
+        icon: String,
+        rows: [(String, String, WritableKeyPath<AppConfig, String>)]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .foregroundColor(.accentColor)
+                    .frame(width: 20)
+                Text(title)
+                    .font(.headline)
+            }
+            .padding(.bottom, 8)
 
-    var body: some View {
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    shortcutRow(title: row.0, shortcut: row.1, keyPath: row.2)
+                    if index < rows.count - 1 {
+                        Divider()
+                            .padding(.leading, 12)
+                    }
+                }
+            }
+            .background {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.secondary.opacity(0.15), lineWidth: 0.5)
+            }
+        }
+    }
+
+    private func shortcutRow(
+        title: String,
+        shortcut: String,
+        keyPath: WritableKeyPath<AppConfig, String>
+    ) -> some View {
         HStack {
             Text(title)
-                .frame(width: 120, alignment: .leading)
+                .font(.system(size: 13))
+                .lineLimit(1)
 
             Spacer()
 
-            TextField("e.g. cmd+shift+1", text: $shortcut)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 150)
-                .onChange(of: shortcut) { newValue in
-                    ConfigManager.shared.update(keyPath, to: newValue)
+            HotkeyRecorderView(
+                shortcut: shortcut,
+                onRecord: { newShortcut in
+                    config[keyPath: keyPath] = newShortcut
+                    ConfigManager.shared.update(keyPath, to: newShortcut)
+                },
+                onClear: {
+                    config[keyPath: keyPath] = ""
+                    ConfigManager.shared.update(keyPath, to: "")
                 }
-
-            Text(HotkeyManager.formatShortcut(shortcut))
-                .font(.system(size: 12, weight: .medium, design: .rounded))
-                .foregroundColor(.secondary)
-                .frame(width: 60, alignment: .trailing)
+            )
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
     }
 }
 
@@ -452,10 +475,156 @@ struct OutputTab: View {
     }
 }
 
+/// Recording settings tab
+struct RecordingTab: View {
+    @State private var config = ConfigManager.shared.config
+    @State private var microphones = AudioInputDevices.available()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                // Video Section
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Format:")
+                            Spacer()
+                            Picker("", selection: $config.recording.format) {
+                                ForEach(RecordingFormat.allCases, id: \.self) { fmt in
+                                    Text(fmt.displayName).tag(fmt)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: 220)
+                            .onChange(of: config.recording.format) { newValue in
+                                ConfigManager.shared.update(\.recording.format, to: newValue)
+                            }
+                        }
+
+                        HStack {
+                            Text("Frame rate:")
+                            Spacer()
+                            Picker("", selection: $config.recording.frameRate) {
+                                Text("30 fps").tag(30)
+                                Text("60 fps").tag(60)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: 150)
+                            .onChange(of: config.recording.frameRate) { newValue in
+                                ConfigManager.shared.update(\.recording.frameRate, to: newValue)
+                            }
+                        }
+
+                        HStack {
+                            Text("Quality:")
+                            Spacer()
+                            Picker("", selection: $config.recording.quality) {
+                                ForEach(RecordingQuality.allCases, id: \.self) { q in
+                                    Text(q.displayName).tag(q)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 150)
+                            .onChange(of: config.recording.quality) { newValue in
+                                ConfigManager.shared.update(\.recording.quality, to: newValue)
+                            }
+                        }
+                    }
+                    .padding(4)
+                } label: {
+                    Label("Video", systemImage: "film")
+                        .font(.headline)
+                }
+
+                // Audio Section
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle("Record system audio", isOn: $config.recording.systemAudio)
+                            .onChange(of: config.recording.systemAudio) { newValue in
+                                ConfigManager.shared.update(\.recording.systemAudio, to: newValue)
+                            }
+
+                        HStack {
+                            Text("Microphone:")
+                            Spacer()
+                            Picker("", selection: $config.recording.microphoneID) {
+                                Text("None").tag(String?.none)
+                                Text("System Default").tag(String?.some(RecordingConfig.systemDefaultMicrophone))
+                                ForEach(microphones, id: \.id) { device in
+                                    Text(device.name).tag(String?.some(device.id))
+                                }
+                                if let id = config.recording.microphoneID,
+                                   id != RecordingConfig.systemDefaultMicrophone,
+                                   !microphones.contains(where: { $0.id == id }) {
+                                    Text("\(config.recording.microphoneName ?? "Saved microphone") (not connected)").tag(String?.some(id))
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 220)
+                            .onChange(of: config.recording.microphoneID) { newValue in
+                                var recording = ConfigManager.shared.config.recording
+                                recording.microphoneID = newValue
+                                recording.microphoneName = microphones.first(where: { $0.id == newValue })?.name
+                                ConfigManager.shared.update(\.recording, to: recording)
+                            }
+                        }
+
+                        Text("You can also change these under Options in the recording toolbar.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(4)
+                } label: {
+                    Label("Audio", systemImage: "waveform")
+                        .font(.headline)
+                }
+
+                // Options Section
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle("Show cursor in recording", isOn: $config.recording.showCursor)
+                            .onChange(of: config.recording.showCursor) { newValue in
+                                ConfigManager.shared.update(\.recording.showCursor, to: newValue)
+                            }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Filename template:")
+                            TextField("macsnap_rec_{datetime}_{mode}", text: $config.recording.filenameTemplate)
+                                .textFieldStyle(.roundedBorder)
+                                .onChange(of: config.recording.filenameTemplate) { newValue in
+                                    ConfigManager.shared.update(\.recording.filenameTemplate, to: newValue)
+                                }
+                            Text("Variables: {datetime}, {date}, {time}, {mode}, {app}, {duration}")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(4)
+                } label: {
+                    Label("Options", systemImage: "gearshape")
+                        .font(.headline)
+                }
+
+                Spacer()
+            }
+            .padding(20)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ConfigManager.configDidChangeNotification)) { _ in
+            config = ConfigManager.shared.config
+            microphones = AudioInputDevices.available()
+        }
+    }
+}
+
 /// Permissions tab
 struct PermissionsTab: View {
     @State private var hasScreenRecording = false
     @State private var hasAccessibility = false
+    @State private var hasMicrophone = false
     @State private var refreshID = UUID()
 
     var body: some View {
@@ -541,6 +710,46 @@ struct PermissionsTab: View {
                         .font(.headline)
                 }
 
+                // Microphone Permission
+                GroupBox {
+                    HStack(spacing: 16) {
+                        Image(systemName: hasMicrophone ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .font(.system(size: 24))
+                            .foregroundColor(hasMicrophone ? .green : .red)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Microphone")
+                                .font(.headline)
+
+                            Text(hasMicrophone
+                                ? "Audio recording is available"
+                                : "Required to record audio with screen recordings")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+
+                        Spacer()
+
+                        if !hasMicrophone {
+                            Button("Grant Access") {
+                                requestMicrophoneAccess()
+                            }
+                        } else {
+                            Text("Granted")
+                                .font(.caption)
+                                .foregroundColor(.green)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.green.opacity(0.1))
+                                .cornerRadius(4)
+                        }
+                    }
+                    .padding(8)
+                } label: {
+                    Label("Audio Recording", systemImage: "mic")
+                        .font(.headline)
+                }
+
                 // Information
                 GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
@@ -552,6 +761,9 @@ struct PermissionsTab: View {
                             .font(.caption)
 
                         Text("• **Accessibility** allows MacSnap to listen for global keyboard shortcuts even when other apps are in focus.")
+                            .font(.caption)
+
+                        Text("• **Microphone** allows MacSnap to record audio from your microphone during screen recordings.")
                             .font(.caption)
 
                         Divider()
@@ -589,6 +801,7 @@ struct PermissionsTab: View {
     private func refreshPermissions() {
         hasScreenRecording = CaptureEngine.shared.hasScreenCapturePermission()
         hasAccessibility = HotkeyManager.shared.hasAccessibilityPermission()
+        hasMicrophone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         refreshID = UUID()
     }
 
@@ -606,6 +819,20 @@ struct PermissionsTab: View {
         // Just open System Settings - no need to trigger system dialog
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func requestMicrophoneAccess() {
+        AVCaptureDevice.requestAccess(for: .audio) { granted in
+            DispatchQueue.main.async {
+                hasMicrophone = granted
+                if !granted {
+                    // Open System Settings if denied
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
         }
     }
 }

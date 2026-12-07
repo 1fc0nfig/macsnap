@@ -387,7 +387,7 @@ final class FilenameGeneratorTests: XCTestCase {
 
     func testAvailableVariablesCoversTemplateDocs() {
         let variables = Set(FilenameGenerator.availableVariables.map(\.variable))
-        XCTAssertEqual(variables, Set(["{datetime}", "{date}", "{time}", "{timestamp}", "{mode}", "{app}", "{counter}"]))
+        XCTAssertEqual(variables, Set(["{datetime}", "{date}", "{time}", "{timestamp}", "{mode}", "{app}", "{counter}", "{duration}"]))
     }
 }
 
@@ -550,5 +550,125 @@ final class HotkeyAndCaptureTests: XCTestCase {
                 return
             }
         }
+    }
+}
+
+
+final class RecordingConfigTests: XCTestCase {
+    private func decode(_ json: String) throws -> RecordingConfig {
+        try JSONDecoder().decode(RecordingConfig.self, from: Data(json.utf8))
+    }
+
+    func testLegacyMicrophoneSourceMigratesToSystemDefaultMicrophone() throws {
+        let config = try decode(#"{"audioSource":"microphone"}"#)
+        XCTAssertEqual(config.microphoneID, RecordingConfig.systemDefaultMicrophone)
+        XCTAssertFalse(config.systemAudio)
+    }
+
+    func testLegacyBothSourceMigratesToMicrophoneAndSystemAudio() throws {
+        let config = try decode(#"{"audioSource":"both"}"#)
+        XCTAssertEqual(config.microphoneID, RecordingConfig.systemDefaultMicrophone)
+        XCTAssertTrue(config.systemAudio)
+    }
+
+    func testLegacyNoneSourceMigratesToSilence() throws {
+        let config = try decode(#"{"audioSource":"none"}"#)
+        XCTAssertNil(config.microphoneID)
+        XCTAssertFalse(config.systemAudio)
+    }
+
+    func testNewFieldsWinOverLegacySource() throws {
+        let config = try decode(#"{"audioSource":"both","systemAudio":false,"microphoneID":null}"#)
+        XCTAssertNil(config.microphoneID)
+        XCTAssertFalse(config.systemAudio)
+    }
+
+    func testRoundTripKeepsChosenMicrophoneAndMode() throws {
+        var config = RecordingConfig()
+        config.microphoneID = "usb-mic-1"
+        config.microphoneName = "USB Mic"
+        config.systemAudio = true
+        config.mode = .window
+        let data = try JSONEncoder().encode(config)
+        XCTAssertEqual(try JSONDecoder().decode(RecordingConfig.self, from: data), config)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("audioSource"))
+    }
+
+    func testRecordingAreaRoundTrips() throws {
+        var config = RecordingConfig()
+        config.area.setFromRect(CGRect(x: -400, y: -1200, width: 1280, height: 720))
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(RecordingConfig.self, from: data)
+        XCTAssertTrue(decoded.area.isSet)
+        XCTAssertEqual(decoded.area.rect, CGRect(x: -400, y: -1200, width: 1280, height: 720))
+    }
+
+    func testConfigWithoutRecordingAreaDecodesUnset() throws {
+        let config = try decode(#"{"mode":"area"}"#)
+        XCTAssertEqual(config.mode, .area)
+        XCTAssertFalse(config.area.isSet)
+    }
+
+    func testSettingKeysForToolbarOptions() throws {
+        _ = _testBootstrap
+        try TestEnvironment.resetConfigDirectory()
+        let manager = ConfigManager.shared
+        manager.resetToDefaults()
+
+        XCTAssertTrue(manager.setValue("window", forKey: "recording.mode"))
+        XCTAssertEqual(manager.config.recording.mode, .window)
+        XCTAssertTrue(manager.setValue("true", forKey: "recording.systemAudio"))
+        XCTAssertTrue(manager.config.recording.systemAudio)
+        XCTAssertTrue(manager.setValue("default", forKey: "recording.microphoneID"))
+        XCTAssertEqual(manager.config.recording.microphoneID, RecordingConfig.systemDefaultMicrophone)
+        XCTAssertTrue(manager.setValue("", forKey: "recording.microphoneID"))
+        XCTAssertNil(manager.config.recording.microphoneID)
+        XCTAssertFalse(manager.setValue("bogus", forKey: "recording.mode"))
+    }
+}
+
+final class RecordingGeometryTests: XCTestCase {
+    func testAreaOnSecondaryDisplayAboveMainBecomesDisplayLocal() {
+        let display = CGRect(x: 0, y: -1440, width: 2560, height: 1440)
+        let area = CGRect(x: 341, y: -1185, width: 450, height: 330)
+        XCTAssertEqual(
+            RecordingEngine.localRect(area, displayBounds: display),
+            CGRect(x: 341, y: 255, width: 450, height: 330)
+        )
+    }
+
+    func testAreaOnMainDisplayIsUnchanged() {
+        let display = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let area = CGRect(x: 1021, y: 122, width: 440, height: 771)
+        XCTAssertEqual(RecordingEngine.localRect(area, displayBounds: display), area)
+    }
+
+    func testAreaCrossingDisplayEdgeIsClipped() {
+        let display = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let area = CGRect(x: 900, y: 700, width: 300, height: 300)
+        XCTAssertEqual(
+            RecordingEngine.localRect(area, displayBounds: display),
+            CGRect(x: 900, y: 700, width: 100, height: 100)
+        )
+    }
+
+    func testPixelSizesAreEven() {
+        XCTAssertEqual(RecordingEngine.even(901), 900)
+        XCTAssertEqual(RecordingEngine.even(900.6), 900)
+        XCTAssertEqual(RecordingEngine.even(1), 2)
+    }
+}
+
+final class AudioDownmixTests: XCTestCase {
+    func testMicOnSecondInputSurvivesDownmix() {
+        let interleaved: [Float] = [0, 0.5, 0, -0.25, 0, 0.1]
+        let mono = interleaved.withUnsafeBufferPointer { AudioDownmix.mixDown(interleaved: $0, channels: 2) }
+        XCTAssertEqual(mono, [0.5, -0.25, 0.1])
+    }
+
+    func testDownmixClampsLoudSum() {
+        let interleaved: [Float] = [0.8, 0.8, -0.9, -0.9]
+        let mono = interleaved.withUnsafeBufferPointer { AudioDownmix.mixDown(interleaved: $0, channels: 2) }
+        XCTAssertEqual(mono, [1, -1])
     }
 }

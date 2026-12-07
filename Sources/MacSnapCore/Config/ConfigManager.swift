@@ -133,7 +133,22 @@ public final class ConfigManager {
             case "areaSelect": return config.shortcuts.areaSelect
             case "windowCapture": return config.shortcuts.windowCapture
             case "customRegion": return config.shortcuts.customRegion
+            case "recording": return config.shortcuts.recording
             case "enabled": return config.shortcuts.enabled
+            default: return nil
+            }
+
+        case "recording":
+            guard components.count >= 2 else { return nil }
+            switch components[1] {
+            case "format": return config.recording.format.rawValue
+            case "mode": return config.recording.mode.rawValue
+            case "systemAudio": return config.recording.systemAudio
+            case "microphoneID": return config.recording.microphoneID ?? ""
+            case "frameRate": return config.recording.frameRate
+            case "quality": return config.recording.quality.rawValue
+            case "showCursor": return config.recording.showCursor
+            case "filenameTemplate": return config.recording.filenameTemplate
             default: return nil
             }
 
@@ -229,9 +244,40 @@ public final class ConfigManager {
                 config.shortcuts.windowCapture = value
             case "customRegion":
                 config.shortcuts.customRegion = value
+            case "recording":
+                config.shortcuts.recording = value
             case "enabled":
                 guard let boolValue = Bool(value) else { return false }
                 config.shortcuts.enabled = boolValue
+            default:
+                return false
+            }
+
+        case "recording":
+            switch components[1] {
+            case "format":
+                guard let format = RecordingFormat(rawValue: value) else { return false }
+                config.recording.format = format
+            case "mode":
+                guard let mode = RecordingMode(rawValue: value) else { return false }
+                config.recording.mode = mode
+            case "systemAudio":
+                guard let boolValue = Bool(value) else { return false }
+                config.recording.systemAudio = boolValue
+            case "microphoneID":
+                config.recording.microphoneID = value.isEmpty ? nil : value
+                config.recording.microphoneName = nil
+            case "frameRate":
+                guard let fps = Int(value), fps == 30 || fps == 60 else { return false }
+                config.recording.frameRate = fps
+            case "quality":
+                guard let quality = RecordingQuality(rawValue: value) else { return false }
+                config.recording.quality = quality
+            case "showCursor":
+                guard let boolValue = Bool(value) else { return false }
+                config.recording.showCursor = boolValue
+            case "filenameTemplate":
+                config.recording.filenameTemplate = value
             default:
                 return false
             }
@@ -284,7 +330,16 @@ public final class ConfigManager {
             "shortcuts.areaSelect",
             "shortcuts.windowCapture",
             "shortcuts.customRegion",
+            "shortcuts.recording",
             "shortcuts.enabled",
+            "recording.format",
+            "recording.mode",
+            "recording.systemAudio",
+            "recording.microphoneID",
+            "recording.frameRate",
+            "recording.quality",
+            "recording.showCursor",
+            "recording.filenameTemplate",
             "advanced.launchAtLogin",
             "advanced.showInDock",
             "advanced.showInMenuBar",
